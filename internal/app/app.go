@@ -136,7 +136,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 			cfg.MultiPort.Password,
 		))
 	}
-	tester := importer.NewNodeTester(builder.BuildSingleNodeOutbound, testerOptions...)
+	tester := importer.NewNodeTester(builder.BuildSingleNodeOutbounds, testerOptions...)
 	defer tester.Close()
 
 	importSvc := importer.NewService(nodeStore, tester, boxMgr,

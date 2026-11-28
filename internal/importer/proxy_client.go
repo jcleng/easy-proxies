@@ -20,14 +20,14 @@ func NewHTTPClientForURI(ctx context.Context, buildFn OutboundBuilder, nodeID, u
 		timeout = 30 * time.Second
 	}
 	tag := "fetch-" + safeTagPart(nodeID)
-	outbound, err := buildFn(tag, uri, skipCertVerify)
+	outbounds, err := buildFn(tag, uri, skipCertVerify)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build outbound: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	instance, port, err := startProxyBox(ctx, tag, outbound)
+	instance, port, err := startProxyBox(ctx, tag, outbounds)
 	if err != nil {
 		return nil, nil, err
 	}

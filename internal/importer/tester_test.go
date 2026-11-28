@@ -177,9 +177,9 @@ func TestProbeBatchReusesOneSessionAcrossRetryRounds(t *testing.T) {
 
 func TestProbeBatchDoesNotRetryPermanentOutboundBuildError(t *testing.T) {
 	builds := 0
-	tester := NewNodeTester(func(string, string, bool) (option.Outbound, error) {
+	tester := NewNodeTester(func(string, string, bool) ([]option.Outbound, error) {
 		builds++
-		return option.Outbound{}, errors.New("unsupported fixture protocol")
+		return nil, errors.New("unsupported fixture protocol")
 	})
 	tester.retryDelay = time.Millisecond
 
@@ -417,7 +417,7 @@ func TestProbeDefaultsKeepFullBatchFast(t *testing.T) {
 }
 
 func TestNodeTesterRecoverPanic(t *testing.T) {
-	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) (option.Outbound, error) {
+	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) ([]option.Outbound, error) {
 		panic("bad outbound")
 	})
 

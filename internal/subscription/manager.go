@@ -734,7 +734,7 @@ func (m *Manager) fetchSubscriptionViaPool(ctx context.Context, rawURL string, h
 		if strings.TrimSpace(node.URI) == "" {
 			continue
 		}
-		client, closeClient, clientErr := importer.NewHTTPClientForURI(ctx, builder.BuildSingleNodeOutbound, node.Name, node.URI, timeout, skipTLSVerify)
+		client, closeClient, clientErr := importer.NewHTTPClientForURI(ctx, builder.BuildSingleNodeOutbounds, node.Name, node.URI, timeout, skipTLSVerify)
 		if clientErr != nil {
 			errs = append(errs, node.Name+": "+clientErr.Error())
 			continue

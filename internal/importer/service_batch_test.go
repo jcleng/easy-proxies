@@ -785,8 +785,8 @@ func TestRefreshLocalSourceRetestsEveryTaggedState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore() error = %v", err)
 	}
-	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) (option.Outbound, error) {
-		return option.Outbound{}, errors.New("probe fixture failure")
+	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) ([]option.Outbound, error) {
+		return nil, errors.New("probe fixture failure")
 	})
 	svc := NewService(store, tester, &batchNodeManagerStub{})
 	nodes := []ManagedNode{
@@ -953,8 +953,8 @@ func TestRefreshSourcesDoesNotLetSlowFirstURLBlockHealthySources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore() error = %v", err)
 	}
-	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) (option.Outbound, error) {
-		return option.Outbound{}, errors.New("probe fixture failure")
+	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) ([]option.Outbound, error) {
+		return nil, errors.New("probe fixture failure")
 	})
 	svc := NewService(store, tester, &batchNodeManagerStub{})
 	svc.refreshConcurrency = 2
@@ -1138,8 +1138,8 @@ func TestCanceledImportRestoresUntestedNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore() error = %v", err)
 	}
-	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) (option.Outbound, error) {
-		return option.Outbound{}, errors.New("unexpected probe")
+	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) ([]option.Outbound, error) {
+		return nil, errors.New("unexpected probe")
 	})
 	svc := NewService(store, tester, &batchNodeManagerStub{})
 	nodes := []ManagedNode{
@@ -1218,9 +1218,9 @@ func TestFetchSubscriptionViaPoolBoundsAndPrioritizesCandidates(t *testing.T) {
 		t.Fatalf("NewStore() error = %v", err)
 	}
 	attempted := make([]string, 0)
-	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) (option.Outbound, error) {
+	tester := NewNodeTester(func(tag, uri string, skipCertVerify bool) ([]option.Outbound, error) {
 		attempted = append(attempted, uri)
-		return option.Outbound{}, errors.New("fixture build failure")
+		return nil, errors.New("fixture build failure")
 	})
 	svc := NewService(store, tester, &batchNodeManagerStub{})
 	svc.refreshProxyCandidates = 2

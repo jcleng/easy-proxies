@@ -41,7 +41,11 @@ const (
 	defaultProbeRetryDelay  = time.Second
 )
 
-type OutboundBuilder func(tag, uri string, skipCertVerify bool) (option.Outbound, error)
+// OutboundBuilder turns one node URI into every outbound it needs. Most nodes
+// yield a single outbound, but a node built on a transport layer (shadow-tls)
+// yields the transport plus the layer detouring through it; returning them all
+// keeps the detour target registered.
+type OutboundBuilder func(tag, uri string, skipCertVerify bool) ([]option.Outbound, error)
 type ChainOutboundBuilder func(tag, terminalURI string, hopURIs []string, skipCertVerify bool) ([]option.Outbound, error)
 
 type probeSession interface {
@@ -282,15 +286,15 @@ func (t *NodeTester) clientForNode(ctx context.Context, node ManagedNode) (*http
 
 func (t *NodeTester) clientForNodeWithTimeout(ctx context.Context, node ManagedNode, timeout time.Duration) (*http.Client, func(), error) {
 	tag := "test-" + safeTagPart(node.ID)
-	outbound, err := t.buildOutbound(tag, node.URI, t.skipCertVerify)
+	outbounds, err := t.buildOutbound(tag, node.URI, t.skipCertVerify)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build outbound: %w", err)
 	}
-	return t.clientForOutboundWithTimeout(ctx, tag, outbound, timeout)
+	return t.clientForOutboundWithTimeout(ctx, tag, outbounds, timeout)
 }
 
-func (t *NodeTester) clientForOutboundWithTimeout(ctx context.Context, tag string, outbound option.Outbound, timeout time.Duration) (*http.Client, func(), error) {
-	instance, port, err := startProxyBox(ctx, tag, outbound)
+func (t *NodeTester) clientForOutboundWithTimeout(ctx context.Context, tag string, outbounds []option.Outbound, timeout time.Duration) (*http.Client, func(), error) {
+	instance, port, err := startProxyBox(ctx, tag, outbounds)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -427,20 +431,27 @@ func (t *NodeTester) newProbeSession(ctx context.Context, node ManagedNode, time
 		session.cleanup = cleanup
 		return session, nil
 	}
-	config, err := t.buildOutbound(tag, node.URI, t.skipCertVerify)
+	configs, err := t.buildOutbound(tag, node.URI, t.skipCertVerify)
 	if err != nil {
 		return nil, permanentProbeFailure(fmt.Errorf("build outbound: %w", err))
 	}
+	if len(configs) == 0 {
+		return nil, permanentProbeFailure(fmt.Errorf("build outbound: no outbound produced"))
+	}
+	// A node may consist of several layers (shadow-tls transport plus the layer
+	// detouring through it), so always register them together and probe the last.
 	runtime, runtimeErr := t.sharedRuntime()
 	if runtimeErr == nil {
-		outbound, buildErr := runtime.Build(config)
+		outbound, cleanup, buildErr := runtime.BuildChain(configs)
 		if buildErr == nil {
-			return newDirectProbeSession(t, outbound, timeout), nil
+			session := newDirectProbeSession(t, outbound, timeout)
+			session.cleanup = cleanup
+			return session, nil
 		}
 		runtimeErr = buildErr
 	}
 
-	client, closeClient, fallbackErr := t.clientForOutboundWithTimeout(ctx, tag, config, timeout)
+	client, closeClient, fallbackErr := t.clientForOutboundWithTimeout(ctx, tag, configs, timeout)
 	if fallbackErr != nil {
 		return nil, fmt.Errorf("shared probe runtime: %v; compatibility fallback: %w", runtimeErr, fallbackErr)
 	}
@@ -902,7 +913,13 @@ func safeTestResult(fn func() TestResult) (result TestResult) {
 	return fn()
 }
 
-func startProxyBox(ctx context.Context, outboundTag string, outbound option.Outbound) (*box.Box, uint16, error) {
+// startProxyBox runs a single node behind a local mixed inbound. outbounds must
+// contain every layer of the node, in build order (transports first), so detours
+// always resolve.
+func startProxyBox(ctx context.Context, outboundTag string, outbounds []option.Outbound) (*box.Box, uint16, error) {
+	if len(outbounds) == 0 {
+		return nil, 0, fmt.Errorf("no outbound to test")
+	}
 	addr := badoption.Addr(netipAddr127())
 	inboundTag := "test-in-" + safeTagPart(outboundTag)
 	opts := option.Options{
@@ -919,7 +936,7 @@ func startProxyBox(ctx context.Context, outboundTag string, outbound option.Outb
 				},
 			},
 		},
-		Outbounds: []option.Outbound{outbound},
+		Outbounds: outbounds,
 		Route:     &option.RouteOptions{Final: outboundTag},
 	}
 	instance, err := box.New(box.Options{Context: include.Context(ctx), Options: opts})

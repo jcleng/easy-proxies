@@ -23,7 +23,6 @@ import (
 	"easy_proxies/internal/config"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing/common"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -859,19 +858,24 @@ func (t *NodeTester) newConnectivityOutbound(node ManagedNode) (connectivityOutb
 		}
 		return connectivityOutbound{outbound: outbound, cleanup: cleanup}, nil
 	}
-	configOutbound, err := t.buildOutbound(tag, node.URI, false)
+	configOutbounds, err := t.buildOutbound(tag, node.URI, false)
 	if err != nil {
 		return connectivityOutbound{}, err
+	}
+	if len(configOutbounds) == 0 {
+		return connectivityOutbound{}, fmt.Errorf("build outbound: no outbound produced")
 	}
 	runtime, err := t.sharedRuntime()
 	if err != nil {
 		return connectivityOutbound{}, err
 	}
-	outbound, err := runtime.Build(configOutbound)
+	// Register every layer so a shadow-tls detour target is present; the last one
+	// is the outbound that carries traffic.
+	outbound, cleanup, err := runtime.BuildChain(configOutbounds)
 	if err != nil {
 		return connectivityOutbound{}, err
 	}
-	return connectivityOutbound{outbound: outbound, cleanup: func() { _ = common.Close(outbound) }}, nil
+	return connectivityOutbound{outbound: outbound, cleanup: cleanup}, nil
 }
 
 func newConnectivityHTTPClient(outbound adapter.Outbound, roots *x509.CertPool, timeout time.Duration) (*http.Client, *http.Transport) {
