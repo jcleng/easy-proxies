@@ -28,7 +28,7 @@ func ValidateNodeConfig(cfg *config.Config, node config.NodeConfig) error {
 		tag = "node-validation"
 	}
 	if strings.TrimSpace(node.ChainProfileID) == "" {
-		_, err := buildNodeOutbound(tag, node.URI, cfg.SkipCertVerify)
+		_, err := buildNodeOutbounds(tag, node.URI, cfg.SkipCertVerify)
 		return err
 	}
 	profile, ok := proxychain.Find(cfg.ChainProfiles, node.ChainProfileID)
@@ -42,18 +42,34 @@ func ValidateNodeConfig(cfg *config.Config, node config.NodeConfig) error {
 	for _, hop := range profile.Hops {
 		hops = append(hops, hop.URI)
 	}
-	chainOutbounds, err := BuildChainOutbounds(tag+"-baseline", hops[len(hops)-1], hops[:len(hops)-1], cfg.SkipCertVerify)
+	previousEntryTag, err := chainEntryTag(tag+"-baseline", hops, cfg.SkipCertVerify)
 	if err != nil {
 		return err
 	}
-	terminal, err := buildNodeOutbound(tag, node.URI, cfg.SkipCertVerify)
+	terminalOutbounds, err := buildNodeOutbounds(tag, node.URI, cfg.SkipCertVerify)
 	if err != nil {
 		return err
 	}
 	if err := validateDetourTransport(node.URI, hops[len(hops)-1]); err != nil {
 		return err
 	}
-	return SetOutboundDetour(&terminal, chainOutbounds[len(chainOutbounds)-1].Tag)
+	// A multi-layer node (shadow-tls) enters through its first outbound.
+	return SetOutboundDetour(&terminalOutbounds[0], previousEntryTag)
+}
+
+// chainEntryTag reports the tag of the outbound a chain's last member exposes as
+// its entry point. For multi-layer members (shadow-tls) that is the transport
+// layer, not the tag of the node itself.
+func chainEntryTag(terminalTag string, hopURIs []string, skipCertVerify bool) (string, error) {
+	tag := fmt.Sprintf("%s-hop-%d", terminalTag, len(hopURIs))
+	layers, err := buildNodeOutbounds(tag, hopURIs[len(hopURIs)-1], skipCertVerify)
+	if err != nil {
+		return "", err
+	}
+	if len(layers) == 0 {
+		return "", fmt.Errorf("uri %q produced no outbound", hopURIs[len(hopURIs)-1])
+	}
+	return layers[0].Tag, nil
 }
 
 func ValidateNodeConfigs(cfg *config.Config) []NodeValidationFailure {
@@ -77,6 +93,13 @@ func BuildSingleNodeOutbound(tag, uri string, skipCertVerify bool) (option.Outbo
 	return buildNodeOutbound(tag, uri, skipCertVerify)
 }
 
+// BuildSingleNodeOutbounds returns every outbound needed by one node URI. Callers
+// that register outbounds with sing-box must use all of them, otherwise nodes
+// built on a transport layer (shadow-tls) lose that layer.
+func BuildSingleNodeOutbounds(tag, uri string, skipCertVerify bool) ([]option.Outbound, error) {
+	return buildNodeOutbounds(tag, uri, skipCertVerify)
+}
+
 func SetOutboundDetour(outbound *option.Outbound, detour string) error {
 	wrapper, ok := outbound.Options.(option.DialerOptionsWrapper)
 	if !ok {
@@ -91,6 +114,27 @@ func SetOutboundDetour(outbound *option.Outbound, detour string) error {
 func BuildChainOutbounds(terminalTag, terminalURI string, hopURIs []string, skipCertVerify bool) ([]option.Outbound, error) {
 	outbounds := make([]option.Outbound, 0, len(hopURIs)+1)
 	previousTag := ""
+	// appendNode registers every layer of one chain member and wires the inbound
+	// detour of that member onto the previous member.
+	appendNode := func(tag, uri, detourTag string) error {
+		layers, err := buildNodeOutbounds(tag, uri, skipCertVerify)
+		if err != nil {
+			return err
+		}
+		if len(layers) == 0 {
+			return fmt.Errorf("uri %q produced no outbound", uri)
+		}
+		if detourTag != "" {
+			// Traffic reaches a member through its first layer, so that layer takes
+			// the detour; inner layers already point at their own transport.
+			if err := SetOutboundDetour(&layers[0], detourTag); err != nil {
+				return err
+			}
+		}
+		outbounds = append(outbounds, layers...)
+		return nil
+	}
+
 	for index, hopURI := range hopURIs {
 		if previousTag != "" {
 			if err := validateDetourTransport(hopURI, hopURIs[index-1]); err != nil {
@@ -98,31 +142,19 @@ func BuildChainOutbounds(terminalTag, terminalURI string, hopURIs []string, skip
 			}
 		}
 		tag := fmt.Sprintf("%s-hop-%d", terminalTag, index+1)
-		outbound, err := buildNodeOutbound(tag, hopURI, skipCertVerify)
-		if err != nil {
+		if err := appendNode(tag, hopURI, previousTag); err != nil {
 			return nil, fmt.Errorf("build chain hop %d: %w", index+1, err)
 		}
-		if previousTag != "" {
-			if err := SetOutboundDetour(&outbound, previousTag); err != nil {
-				return nil, fmt.Errorf("configure chain hop %d: %w", index+1, err)
-			}
-		}
-		outbounds = append(outbounds, outbound)
 		previousTag = tag
-	}
-	terminal, err := buildNodeOutbound(terminalTag, terminalURI, skipCertVerify)
-	if err != nil {
-		return nil, fmt.Errorf("build terminal outbound: %w", err)
 	}
 	if previousTag != "" {
 		if err := validateDetourTransport(terminalURI, hopURIs[len(hopURIs)-1]); err != nil {
 			return nil, fmt.Errorf("terminal outbound: %w", err)
 		}
-		if err := SetOutboundDetour(&terminal, previousTag); err != nil {
-			return nil, fmt.Errorf("configure terminal detour: %w", err)
-		}
 	}
-	outbounds = append(outbounds, terminal)
+	if err := appendNode(terminalTag, terminalURI, previousTag); err != nil {
+		return nil, fmt.Errorf("build terminal outbound: %w", err)
+	}
 	return outbounds, nil
 }
 

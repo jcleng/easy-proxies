@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -923,8 +924,30 @@ func (m *Manager) createBox(ctx context.Context, cfg *config.Config) (*box.Box, 
 		badTag := opts.Outbounds[idx].Tag
 		log.Printf("⚠️  Outbound '%s' failed sing-box validation: %v (removing and retrying)", badTag, err)
 
-		// Remove the offending outbound
-		opts.Outbounds = append(opts.Outbounds[:idx], opts.Outbounds[idx+1:]...)
+		// A shadow-tls node is two outbounds. Dropping only one of them leaves either
+		// an orphan transport or a detour pointing at nothing, so pairs are removed
+		// together.
+		var badTags []string
+		badTags = append(badTags, badTag)
+		if strings.HasSuffix(badTag, builder.ShadowTLSOutboundTagSuffix) {
+			badTags = append(badTags, strings.TrimSuffix(badTag, builder.ShadowTLSOutboundTagSuffix))
+		} else {
+			badTags = append(badTags, badTag+builder.ShadowTLSOutboundTagSuffix)
+		}
+		badSet := make(map[string]bool, len(badTags))
+		for _, t := range badTags {
+			badSet[t] = true
+		}
+
+		// Remove the offending outbound(s) together with their paired layer
+		remaining := make([]option.Outbound, 0, len(opts.Outbounds))
+		for _, ob := range opts.Outbounds {
+			if badSet[ob.Tag] {
+				continue
+			}
+			remaining = append(remaining, ob)
+		}
+		opts.Outbounds = remaining
 
 		// Clean up pool outbounds that contained this tag
 		var newOutbounds []option.Outbound
@@ -932,8 +955,10 @@ func (m *Manager) createBox(ctx context.Context, cfg *config.Config) (*box.Box, 
 		for _, ob := range opts.Outbounds {
 			if ob.Type == pool.Type {
 				if poolOpts, ok := ob.Options.(*pool.Options); ok {
-					poolOpts.Members = removeFromSlice(poolOpts.Members, badTag)
-					delete(poolOpts.Metadata, badTag)
+					for _, t := range badTags {
+						poolOpts.Members = removeFromSlice(poolOpts.Members, t)
+						delete(poolOpts.Metadata, t)
+					}
 
 					// If the pool is now empty, remove it to avoid another validation error
 					if len(poolOpts.Members) == 0 {
@@ -948,12 +973,14 @@ func (m *Manager) createBox(ctx context.Context, cfg *config.Config) (*box.Box, 
 		opts.Outbounds = newOutbounds
 
 		// Also remove any routes that pointed to the removed pools or the badTag
-		if (len(removedPoolTags) > 0 || badTag != "") && opts.Route != nil {
+		if (len(removedPoolTags) > 0 || len(badTags) > 0) && opts.Route != nil {
 			removedSet := make(map[string]bool)
 			for _, t := range removedPoolTags {
 				removedSet[t] = true
 			}
-			removedSet[badTag] = true
+			for _, t := range badTags {
+				removedSet[t] = true
+			}
 
 			var newRules []option.Rule
 			for _, r := range opts.Route.Rules {
@@ -1864,21 +1891,25 @@ func (m *Manager) reconcileMultiPort(current, desired *config.Config) error {
 	}
 
 	type preparedNode struct {
-		outbound option.Outbound
-		inbound  option.Inbound
+		// outbounds holds every layer of the node, ending with the pool-facing one.
+		outbounds []option.Outbound
+		inbound   option.Inbound
 	}
 	prepared := make(map[string]preparedNode, len(addTags))
 	for _, tag := range addTags {
 		spec := desiredSpecs[tag]
-		outbound, err := builder.BuildSingleNodeOutbound(tag, spec.node.URI, desired.SkipCertVerify)
+		outbounds, err := builder.BuildSingleNodeOutbounds(tag, spec.node.URI, desired.SkipCertVerify)
 		if err != nil {
 			return fmt.Errorf("build outbound %s: %w", tag, err)
+		}
+		if len(outbounds) == 0 {
+			return fmt.Errorf("build outbound %s: no outbound produced", tag)
 		}
 		inbound, err := builder.BuildMultiPortInbound(desired, spec.node, tag)
 		if err != nil {
 			return fmt.Errorf("build inbound %s: %w", spec.inboundTag, err)
 		}
-		prepared[tag] = preparedNode{outbound: outbound, inbound: inbound}
+		prepared[tag] = preparedNode{outbounds: outbounds, inbound: inbound}
 	}
 
 	for _, tag := range removeTags {
@@ -1887,17 +1918,23 @@ func (m *Manager) reconcileMultiPort(current, desired *config.Config) error {
 		}
 	}
 	for _, tag := range removeTags {
-		if err := instance.Outbound().Remove(tag); err != nil {
-			return fmt.Errorf("remove outbound %s: %w", tag, err)
+		// Drop transport layers together with the node so nothing keeps a detour
+		// pointing at a removed outbound.
+		for _, outboundTag := range []string{tag, tag + builder.ShadowTLSOutboundTagSuffix} {
+			if err := instance.Outbound().Remove(outboundTag); err != nil && !errors.Is(err, os.ErrInvalid) {
+				return fmt.Errorf("remove outbound %s: %w", outboundTag, err)
+			}
 		}
 	}
 
 	logger := m.runtimeLogFactory.NewLogger("runtime/reconcile")
 	ctx := runtimeCtx.(context.Context)
 	for _, tag := range addTags {
-		outbound := prepared[tag].outbound
-		if err := instance.Outbound().Create(ctx, instance.Router(), logger, outbound.Tag, outbound.Type, outbound.Options); err != nil {
-			return fmt.Errorf("create outbound %s: %w", tag, err)
+		// Transports must exist before the outbounds detouring through them.
+		for _, outbound := range prepared[tag].outbounds {
+			if err := instance.Outbound().Create(ctx, instance.Router(), logger, outbound.Tag, outbound.Type, outbound.Options); err != nil {
+				return fmt.Errorf("create outbound %s: %w", tag, err)
+			}
 		}
 	}
 	mappings := make(map[string]string, len(desiredSpecs))

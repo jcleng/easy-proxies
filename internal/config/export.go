@@ -267,14 +267,25 @@ func shadowsocksToClash(name, raw string) (clashExportProxy, error) {
 	}
 	q := u.Query()
 	p := clashExportProxy{Name: name, Type: "ss", Server: host, Port: port, Cipher: parts[0], Password: parts[1], UDP: true, UDPOverTCP: queryBool(q, "udp-over-tcp")}
-	plugin := q.Get("plugin")
-	if plugin != "" {
-		if plugin == "obfs-local" {
-			plugin = "obfs"
+	// Accept both the standard form (plugin=name&plugin_opts=...) and the legacy
+	// form that packs options into plugin itself (plugin=name;key=value).
+	pluginName, inlineOpts, _ := strings.Cut(q.Get("plugin"), ";")
+	pluginName = strings.TrimSpace(pluginName)
+	pluginOpts := q.Get("plugin_opts")
+	if inlineOpts != "" {
+		if pluginOpts != "" {
+			pluginOpts = inlineOpts + ";" + pluginOpts
+		} else {
+			pluginOpts = inlineOpts
 		}
-		p.Plugin = plugin
+	}
+	if pluginName != "" {
+		if pluginName == "obfs-local" || pluginName == "obfs" {
+			pluginName = "obfs"
+		}
+		p.Plugin = pluginName
 		options := make(map[string]string)
-		for _, item := range strings.Split(q.Get("plugin_opts"), ";") {
+		for _, item := range strings.Split(pluginOpts, ";") {
 			key, value, ok := strings.Cut(item, "=")
 			if !ok {
 				continue
@@ -284,6 +295,14 @@ func shadowsocksToClash(name, raw string) (clashExportProxy, error) {
 				options["mode"] = value
 			case "obfs-host":
 				options["host"] = value
+			case "host":
+				if pluginName != "obfs" {
+					options["host"] = value
+				}
+			case "password":
+				options["password"] = value
+			case "version":
+				options["version"] = value
 			}
 		}
 		if len(options) > 0 {

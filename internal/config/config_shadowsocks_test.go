@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +41,19 @@ func TestParseClashYAMLShadowsocksSimpleObfs(t *testing.T) {
 	}
 	if query.Get("udp-over-tcp") != "1" {
 		t.Fatalf("udp-over-tcp = %q, want 1", query.Get("udp-over-tcp"))
+	}
+}
+
+func TestExportShadowTLSNode(t *testing.T) {
+	uri := "ss://MjAyMi1ibGFrZTMtYWVzLTI1Ni1nY206TURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWT06Wm1Wa1kySmhPVGczTmpVME16SXhNR1psWkdOaVlUazROelkxTkRNeU1UQT0@node.example.net:18801/?plugin=shadow-tls%3Bhost%3Dexample.com%3Bpassword%3Ds3cr3t%21pa%26ss%3Bversion%3D3#HK"
+	out, err := ExportClashYAML([]NodeConfig{{Name: "HK", URI: uri}})
+	if err != nil {
+		t.Fatalf("ExportClashYAML() error = %v", err)
+	}
+	text := string(out)
+	for _, want := range []string{"plugin: shadow-tls", "example.com", "s3cr3t!pa&ss"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("export missing %q in:\n%s", want, text)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1180,13 +1181,30 @@ func buildShadowsocksURI(p clashProxy) string {
 	}
 	if plugin != "" {
 		params.Set("plugin", plugin)
-		if plugin == "obfs-local" {
+		switch plugin {
+		case "obfs-local":
 			pluginOpts := make([]string, 0, 2)
 			if mode := clashPluginOption(p.PluginOpts, "mode"); mode != "" {
 				pluginOpts = append(pluginOpts, "obfs="+mode)
 			}
 			if host := clashPluginOption(p.PluginOpts, "host"); host != "" {
 				pluginOpts = append(pluginOpts, "obfs-host="+host)
+			}
+			if len(pluginOpts) > 0 {
+				params.Set("plugin_opts", strings.Join(pluginOpts, ";"))
+			}
+		case "shadow-tls", "shadowtls":
+			// Keep every supplied key so host/password/version survive the trip.
+			keys := make([]string, 0, len(p.PluginOpts))
+			for key := range p.PluginOpts {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			pluginOpts := make([]string, 0, len(keys))
+			for _, key := range keys {
+				if value := clashPluginOption(p.PluginOpts, key); value != "" {
+					pluginOpts = append(pluginOpts, key+"="+value)
+				}
 			}
 			if len(pluginOpts) > 0 {
 				params.Set("plugin_opts", strings.Join(pluginOpts, ";"))

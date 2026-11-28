@@ -102,12 +102,18 @@ func Build(cfg *config.Config) (option.Options, error) {
 		}
 		tag := nodeTags[i]
 
-		outbound, err := buildNodeOutbound(tag, node.URI, cfg.SkipCertVerify)
+		outbounds, err := buildNodeOutbounds(tag, node.URI, cfg.SkipCertVerify)
 		if err != nil {
 			log.Printf("❌ Failed to build node '%s': %v (skipping)", node.Name, err)
 			failedNodes = append(failedNodes, node.Name)
 			continue
 		}
+		if len(outbounds) == 0 {
+			failedNodes = append(failedNodes, node.Name)
+			continue
+		}
+		// Only the node's own layer (the last outbound) is exposed to the pool;
+		// preceding ones are transports it detours through (e.g. shadow-tls).
 		if node.ChainProfileID != "" {
 			detour, ok := chainDetours[node.ChainProfileID]
 			if !ok {
@@ -119,13 +125,15 @@ func Build(cfg *config.Config) (option.Options, error) {
 				failedNodes = append(failedNodes, node.Name)
 				continue
 			}
-			if err := SetOutboundDetour(&outbound, detour); err != nil {
+			// Nodes built from several outbounds (shadow-tls) enter through their
+			// transport layer, so the chain detour goes on the first outbound.
+			if err := SetOutboundDetour(&outbounds[0], detour); err != nil {
 				failedNodes = append(failedNodes, node.Name)
 				continue
 			}
 		}
 		memberTags = append(memberTags, tag)
-		baseOutbounds = append(baseOutbounds, outbound)
+		baseOutbounds = append(baseOutbounds, outbounds...)
 		meta := poolout.MemberMeta{
 			Name: node.Name,
 			URI:  node.URI,
@@ -407,74 +415,84 @@ func buildPoolInbound(cfg *config.Config) (option.Inbound, error) {
 }
 
 func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound, error) {
+	outbounds, err := buildNodeOutbounds(tag, rawURI, skipCertVerify)
+	if err != nil {
+		return option.Outbound{}, err
+	}
+	if len(outbounds) == 0 {
+		return option.Outbound{}, errors.New("uri produced no outbound")
+	}
+	return outbounds[len(outbounds)-1], nil
+}
+
+// buildNodeOutbounds returns every outbound backing a single node URI. Almost all
+// schemes yield exactly one outbound; shadowsocks over shadow-tls yields two (the
+// transport plus the shadowsocks layer detouring through it).
+func buildNodeOutbounds(tag, rawURI string, skipCertVerify bool) ([]option.Outbound, error) {
 	parsed, err := url.Parse(rawURI)
 	if err != nil {
 		normalizedURI, normalized := normalizeHysteria2PortHoppingURI(rawURI)
 		if !normalized {
-			return option.Outbound{}, fmt.Errorf("parse uri: %w", err)
+			return nil, fmt.Errorf("parse uri: %w", err)
 		}
 		parsed, err = url.Parse(normalizedURI)
 		if err != nil {
-			return option.Outbound{}, fmt.Errorf("parse uri: %w", err)
+			return nil, fmt.Errorf("parse uri: %w", err)
 		}
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "vless":
 		opts, err := buildVLESSOptions(parsed, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeVLESS, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeVLESS, Tag: tag, Options: &opts}}, nil
 	case "hysteria2", "hy2":
 		opts, err := buildHysteria2Options(parsed, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeHysteria2, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeHysteria2, Tag: tag, Options: &opts}}, nil
 	case "ss", "shadowsocks":
-		opts, err := buildShadowsocksOptions(parsed)
-		if err != nil {
-			return option.Outbound{}, err
-		}
-		return option.Outbound{Type: C.TypeShadowsocks, Tag: tag, Options: &opts}, nil
+		return buildShadowsocksOutbounds(tag, parsed, skipCertVerify)
 	case "trojan":
 		opts, err := buildTrojanOptions(parsed, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeTrojan, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeTrojan, Tag: tag, Options: &opts}}, nil
 	case "anytls":
 		opts, err := buildAnyTLSOptions(parsed, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeAnyTLS, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeAnyTLS, Tag: tag, Options: &opts}}, nil
 	case "tuic":
 		opts, err := buildTUICOptions(parsed, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeTUIC, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeTUIC, Tag: tag, Options: &opts}}, nil
 	case "vmess":
 		opts, err := buildVMessOptions(rawURI, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeVMess, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeVMess, Tag: tag, Options: &opts}}, nil
 	case "socks4", "socks5", "socks":
 		opts, err := buildSOCKSOptions(parsed)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeSOCKS, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeSOCKS, Tag: tag, Options: &opts}}, nil
 	case "http", "https":
 		opts, err := buildHTTPProxyOptions(parsed, skipCertVerify)
 		if err != nil {
-			return option.Outbound{}, err
+			return nil, err
 		}
-		return option.Outbound{Type: C.TypeHTTP, Tag: tag, Options: &opts}, nil
+		return []option.Outbound{{Type: C.TypeHTTP, Tag: tag, Options: &opts}}, nil
 	default:
-		return option.Outbound{}, fmt.Errorf("unsupported scheme %q", parsed.Scheme)
+		return nil, fmt.Errorf("unsupported scheme %q", parsed.Scheme)
 	}
 }
 
@@ -720,52 +738,71 @@ func buildV2RayTransport(query url.Values) (*option.V2RayTransportOptions, error
 	return options, nil
 }
 
-func buildShadowsocksOptions(u *url.URL) (option.ShadowsocksOutboundOptions, error) {
-	server, port, err := hostPort(u, 8388)
+func buildShadowsocksOptions(u *url.URL, skipCertVerify bool) (option.ShadowsocksOutboundOptions, error) {
+	outbounds, err := buildShadowsocksOutbounds("", u, skipCertVerify)
 	if err != nil {
 		return option.ShadowsocksOutboundOptions{}, err
 	}
+	opts, ok := outbounds[len(outbounds)-1].Options.(*option.ShadowsocksOutboundOptions)
+	if !ok {
+		return option.ShadowsocksOutboundOptions{}, errors.New("shadowsocks outbound has unexpected options type")
+	}
+	return *opts, nil
+}
 
-	// Decode userinfo (base64 encoded method:password)
-	userInfo := u.User.String()
-	decoded, err := base64.RawURLEncoding.DecodeString(userInfo)
+// buildShadowsocksOutbounds returns every outbound that makes up an ss:// node.
+// Plain nodes map to a single shadowsocks outbound; shadow-tls nodes expand into
+// a shadow-tls transport plus the shadowsocks layer detouring through it.
+func buildShadowsocksOutbounds(tag string, u *url.URL, skipCertVerify bool) ([]option.Outbound, error) {
+	server, port, err := hostPort(u, 8388)
 	if err != nil {
-		// Try standard base64
-		decoded, err = base64.StdEncoding.DecodeString(userInfo)
-		if err != nil {
-			return option.ShadowsocksOutboundOptions{}, fmt.Errorf("decode shadowsocks userinfo: %w", err)
-		}
+		return nil, err
+	}
+
+	decoded, err := decodeShadowsocksUserInfo(u.User.String())
+	if err != nil {
+		return nil, fmt.Errorf("decode shadowsocks userinfo: %w", err)
 	}
 
 	parts := strings.SplitN(string(decoded), ":", 2)
 	if len(parts) != 2 {
-		return option.ShadowsocksOutboundOptions{}, errors.New("shadowsocks userinfo format must be method:password")
+		return nil, errors.New("shadowsocks userinfo format must be method:password")
 	}
 
 	method := normalizeShadowsocksMethod(parts[0])
 	password := parts[1]
 
+	serverOptions := option.ServerOptions{Server: server, ServerPort: uint16(port)}
+	query := u.Query()
+	udpOverTCP, _ := strconv.ParseBool(query.Get("udp-over-tcp"))
+
+	plugin, err := buildShadowsocksPluginOptions(u)
+	if err != nil {
+		return nil, err
+	}
+
+	if plugin.Name == "shadow-tls" {
+		config := parseShadowTLSOptions(plugin.Options)
+		if config.Password == "" {
+			return nil, fmt.Errorf("shadow-tls plugin requires a password in plugin options")
+		}
+		return buildShadowTLSOutbounds(tag, method, password, serverOptions, config, udpOverTCP, skipCertVerify)
+	}
+
 	opts := option.ShadowsocksOutboundOptions{
-		ServerOptions: option.ServerOptions{Server: server, ServerPort: uint16(port)},
+		ServerOptions: serverOptions,
 		Method:        method,
 		Password:      password,
 	}
-
-	query := u.Query()
-	if plugin := strings.ToLower(strings.TrimSpace(query.Get("plugin"))); plugin != "" {
-		switch plugin {
-		case "obfs", "obfs-local":
-			opts.Plugin = "obfs-local"
-			opts.PluginOptions = query.Get("plugin_opts")
-		default:
-			return option.ShadowsocksOutboundOptions{}, fmt.Errorf("unsupported shadowsocks plugin: %s", plugin)
-		}
+	if plugin.Name != "" {
+		opts.Plugin = plugin.Name
+		opts.PluginOptions = plugin.Options
 	}
-	if enabled, _ := strconv.ParseBool(query.Get("udp-over-tcp")); enabled {
+	if udpOverTCP {
 		opts.UDPOverTCP = &option.UDPOverTCPOptions{Enabled: true}
 	}
 
-	return opts, nil
+	return []option.Outbound{{Type: C.TypeShadowsocks, Tag: tag, Options: &opts}}, nil
 }
 
 func buildTrojanOptions(u *url.URL, skipCertVerify bool) (option.TrojanOutboundOptions, error) {
