@@ -484,7 +484,37 @@ function poolActionBar(){
       <button class="btn small" onclick="saveGroupedOrderMode('country')">按国家重排</button>
       <button class="btn small" onclick="saveGroupedOrderMode('tag')">按标签重排</button>
       <button class="btn small" onclick="saveGroupedOrderMode('latency')">按延迟重排</button>
-    </div></details>`;
+    </div></details>
+    <button class="btn" onclick="copyPoolNodes()">${icon('copy','sm')}复制节点</button>`;
+}
+function poolCopyHost(){
+  const host=location.hostname||'127.0.0.1';
+  return host==='0.0.0.0'||host==='::'||host==='[::]'?'127.0.0.1':host;
+}
+function poolNodeLine(n,host){
+  const name=nodeName(n).replace(/'/g,"\\'");
+  return `${name}: 'socks5://${host}:${n.port}'`;
+}
+async function copyPoolNodes(){
+  const nodes=(S.nodes||[]).filter(n=>inPool(n)&&n.port);
+  if(!nodes.length){toast('当前列表没有可复制的节点','err');return}
+  const host=poolCopyHost();
+  const text=nodes.map(n=>poolNodeLine(n,host)).join('\n');
+  try{
+    await navigator.clipboard.writeText(text);
+    toast(`已复制 ${nodes.length} 个节点`);
+  }catch(e){
+    const area=document.createElement('textarea');
+    area.value=text;
+    area.style.position='fixed';
+    area.style.opacity='0';
+    document.body.appendChild(area);
+    area.select();
+    let ok=false;
+    try{ok=document.execCommand('copy')}catch(err){ok=false}
+    area.remove();
+    if(ok)toast(`已复制 ${nodes.length} 个节点`);else{openDialog('复制失败',`<p>浏览器不允许自动复制，请手动复制下面的内容：</p><textarea readonly rows="12" style="width:100%">${esc(text)}</textarea>`)}
+  }
 }
 function poolSortButton(mode,label){
   const active=S.poolSortMode===mode;
